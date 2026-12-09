@@ -4,6 +4,7 @@
 \usepackage[parfill]{parskip}
 \usepackage[utf8]{inputenc}
 \usepackage{amsmath, amssymb, amsfonts, amsthm}
+\usepackage{booktabs}
 
 % Edit these values
 \newcommand{\studentname}{}
@@ -22,9 +23,185 @@
 \hrule
 
 \section*{Task 1: Constructing the Tube Graph}
+
+The graph is represented using an adjacency map of the form
+\texttt{dict[str, dict[str, Connection]]}. For each station \(u\), the
+entry \texttt{\_adj[u][v]} stores a \texttt{Connection(weight, lines)}
+for an adjacent station \(v\). Station objects are stored separately.
+Edge weights depend only on the two endpoint stations: the Haversine
+distance is calculated using \texttt{Station.distance\_to}. Thus one
+weight is stored for each station pair and shared by all lines serving
+that pair. The set of line identifiers makes loading idempotent when
+line files repeat edges across branches or directions. The
+\texttt{neighbours} method flattens the adjacency data into
+\((\text{neighbour}, \text{line})\) pairs.
+
+A connection is represented as follows:
+
+\begin{verbatim}
+@dataclass(slots=True)
+class Connection:
+    weight: float
+    lines: set[str] = field(default_factory=set)
+\end{verbatim}
+
+Adding an edge takes \(O(1)\) average time, including two dictionary
+lookups, one set insertion, and one Haversine calculation. Looking up an
+edge weight takes \(O(1)\) average time. Enumerating neighbours takes
+\(O(\deg(u))\), because the method builds the result set. Repeated
+consecutive stops are treated as self-loops and ignored. An unknown
+station raises \texttt{StationNotFoundError}, a subclass of
+\texttt{KeyError}.
+
+\textit{Results to add: graph counts, the five busiest stations, Baker
+Street's neighbours and their lines, and the closest and furthest
+station pairs.}
+
 \section*{Task 2: Shortest Paths}
+
+Dijkstra's algorithm stores the best known distance from the source in
+\texttt{dist[v]} and the predecessor of each station in
+\texttt{prev[v]}. These dictionaries are populated lazily, so unseen
+stations require no entries. A binary heap stores
+\((\text{priority}, \text{station\_id})\) pairs. Since \texttt{heapq}
+does not provide decrease-key, a better route adds a duplicate heap
+entry. Stale entries are discarded when popped, using a settled set.
+The \texttt{h\_pops} count includes settled stations only.
+
+To reconstruct a route, the algorithm starts at the destination and
+follows predecessor links back to the source, then reverses the
+resulting list.
+
+All edge weights are non-negative. When a station \(u\) is popped with
+the smallest heap key, any alternative route to \(u\) must leave the
+settled set through an edge to an unsettled station \(x\). Its cost is
+at least the settled distance to \(u\), and the remaining edges cannot
+reduce that cost. Therefore, \(\operatorname{dist}[u]\) is final when
+\(u\) is settled. This is the standard Dijkstra invariant, proved by
+induction over the order in which stations are settled.
+
+Each station is settled at most once and each directed edge is relaxed
+at most once. Each successful relaxation adds at most one heap entry,
+so the running time is \(O((V+E)\log V)\). The dictionaries, settled
+set, and heap use \(O(V+E)\) memory. An unknown endpoint raises an
+error. If the source equals the destination, the result is the single
+station with zero pops. If the destination is unreachable, the route is
+empty. The graph is not modified by the search.
+
+\textit{Results to add: routes, station counts, and costs for queries
+2a--2e. Compare queries 2d and 2e by checking whether the data contains
+reverse edges between T4 and T5 and whether the T4 loop is one-way.}
+
 \section*{Task 3: Heuristic-Guided Shortest Paths}
+
+A* reuses the Dijkstra implementation, predecessor map, settled set,
+and route reconstruction. Its heap key is the only core search change:
+Dijkstra pushes \((g(v),v)\), while A* pushes
+\((g(v)+h(v),v)\). Here \(g(v)\) is the best known cost from the
+source and \(h(v)\) is the Haversine distance from \(v\) to the goal.
+The initial heap entry is \((h(\text{source}),\text{source})\). The
+heuristic is computed by a local closure when needed and is not cached
+on the graph. Setting \(h\) to zero recovers Dijkstra's algorithm.
+
+The tentative distance \(g(v)\) measures the known route from the
+source to \(v\). The A* priority \(f(v)=g(v)+h(v)\) also accounts for
+an estimate of the remaining distance, prioritising stations that
+appear to lead towards the destination.
+
+The heuristic is admissible because every edge weight is the
+great-circle distance between its endpoints. By the triangle
+inequality, a path cannot be shorter than the great-circle distance
+between its endpoints. Therefore, \(h(v)\) never overestimates the
+true remaining cost. It is also consistent: for every edge \((u,v)\),
+\(h(u)\leq w(u,v)+h(v)\), again by the triangle inequality. The
+reduced costs \(w(u,v)+h(v)-h(u)\) are consequently non-negative, so
+A* is equivalent to Dijkstra on a reweighted graph. The first time a
+station is settled, its \(g\)-value is optimal, and the returned route
+has minimum cost.
+
+\textit{Results to add: the number of Dijkstra and A* pops and the
+percentage reduction for queries 3a and 3b, plus the number of random
+pairs cross-checked. For query 3c, discuss the measured circuity ratios
+(route length divided by straight-line distance) for Amersham--Upminster
+and Epping--Uxbridge, and relate them to the observed search effort.}
+
 \section*{Task 4: Constrained Shortest Paths}
+
+Each constrained query builds immutable restriction sets
+(\texttt{frozenset}) from its arguments, removing duplicate restrictions
+at construction time. During relaxation of \(u\to v\), a single
+\texttt{Restrictions.allows} call checks in constant time whether \(v\)
+is blocked, whether the section is blocked, and whether the edge can
+still be used on at least one permitted line. Blocked sections are
+stored in both endpoint orders, so the restriction is independent of
+direction. A station remains usable through any line that is not
+blocked. Zone 1 is converted into a blocked-station set in one
+\(O(V)\) pass per query; a station is in Zone 1 when \texttt{'1'} is
+present in its zones, including stations marked \texttt{'1+2'}. If an
+endpoint is excluded by a station or zone restriction, the method
+returns an empty route before searching.
+
+All four public constrained-path methods build a \texttt{Restrictions}
+object and call the same private \texttt{\_search} routine used by
+\texttt{shortest\_path}. This is the Dijkstra/A* core with an optional
+restriction argument. The search does not copy the graph or filter a
+completed route after the fact.
+
+Skipping forbidden edges during relaxation is equivalent to running
+Dijkstra on the permitted subgraph, so the shortest-path correctness
+argument from Task 2 still applies. Restrictions only remove edges;
+this can increase the true remaining path costs but cannot make the
+Haversine heuristic overestimate them. The heuristic therefore remains
+admissible and consistent for A*.
+
+\textit{Results to add: routes and costs for queries 4a--4e, followed
+by a brief comment on notable differences, such as whether avoiding a
+station substantially lengthens the route.}
+
 \section*{Task 5: Minimum Spanning Tree}
+
+The Union-Find structure stores each element's parent in
+\texttt{\_parent[i]}; roots are their own parents. The size of each
+root's set is stored in \texttt{\_size[r]}. The \texttt{find} operation
+uses path halving, and \texttt{union} attaches the smaller root to the
+larger root. The constructor requires a non-negative integer size, and
+indices must be integers in range. With path compression and union by
+size, each operation takes amortised \(O(\alpha(n))\) time, where
+\(\alpha\) is the inverse Ackermann function, and the structure uses
+\(O(n)\) memory.
+
+Kruskal's algorithm treats the graph as undirected. The two directed
+entries \((u,v)\) and \((v,u)\) are collapsed into one edge keyed by
+\((\min(u,v),\max(u,v))\); their weights agree because Haversine
+distance is symmetric. Edges are sorted by \((\text{weight},u,v)\) to
+make ties deterministic. An edge is accepted only when \texttt{union}
+returns \texttt{True}. If it returns \texttt{False}, its endpoints are
+already connected and adding the edge would create a cycle. The
+algorithm stops once all vertices belong to one component.
+
+The cut property establishes correctness: the cheapest edge crossing a
+cut is safe to include in some minimum spanning tree. When Kruskal
+accepts an edge, it is the cheapest edge joining two current components,
+so adding it preserves the possibility of completing a minimum
+spanning tree.
+
+Collapsing duplicate directed edges takes \(O(E)\); sorting takes
+\(O(E\log E)=O(E\log V)\) and dominates the running time. The
+Union-Find phase takes \(O(E\alpha(V))\), and total memory use is
+\(O(V+E)\).
+
+\textit{Results to add: the MST edge count and total length, its
+heaviest edge and weight, the number of components after removing that
+edge (to establish whether it is a bridge), and the number of leaves.
+Add the Union-Find benchmark table for naive, size-only,
+compression-only, and combined optimisations on an adversarial chain.}
+
+\section*{Testing and AI Declaration}
+
+The test suite covers unit tests, randomised cross-checks between A*
+and Dijkstra, Kruskal and Prim, and constrained search against an
+explicitly constructed permitted subgraph.
+
+\textit{Add the required AI usage declaration here.}
 
 \end{document}
