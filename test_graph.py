@@ -6,7 +6,14 @@ import os
 import random
 
 import pytest
-from graph import Graph, StationNotFoundError
+from exceptions import (
+    StationNotFoundError,
+    UnionFindIndexError,
+    UnionFindTypeError,
+    UnionFindValueError,
+    WeightNotFoundError,
+)
+from graph import Graph
 from station import Station
 from unionfind import UnionFind
 
@@ -70,8 +77,46 @@ class TestBasics:
     def test_unknown_station(self, g):
         with pytest.raises(StationNotFoundError):
             g.neighbours("nope")
-        with pytest.raises(KeyError):
+        with pytest.raises(WeightNotFoundError):
             g.weight("A", "C")  # no direct connection
+
+
+class TestRegressions:
+    """Each of these failed before the fixes in graph.py."""
+
+    def test_repr_shows_numbers_not_bound_method(self, g):
+        assert "bound method" not in repr(g)
+        assert str(g.num_connections) in repr(g)
+
+    @pytest.mark.parametrize("args", [("A", "C"), ("A", "A"), ("A", "Z")])
+    @pytest.mark.parametrize("heuristic", [False, True])
+    def test_result_keys_are_always_route_and_h_pops(self, g, args, heuristic):
+        assert set(g.shortest_path(*args, use_heuristic=heuristic)) == {
+            "route",
+            "h_pops",
+        }
+
+    def test_edges_only_added_after_all_stops_loaded(self, tmp_path):
+        stop = lambda i: {
+            "id": i,
+            "name": i,
+            "lat": 51.5,
+            "lon": -0.1,
+            "zone": "1",
+            "lines": [],
+        }
+        p = tmp_path / "l.json"
+        p.write_text(
+            json.dumps(
+                {
+                    "lineId": "l",
+                    "stopPointSequences": [{"stopPoint": [stop("X"), stop("Y")]}],
+                }
+            )
+        )
+        graph = Graph()
+        graph.load_line(str(p))  # used to raise StationNotFoundError
+        assert graph.neighbours("X") == {("Y", "l")}
 
 
 class TestShortestPath:
@@ -184,14 +229,18 @@ class TestUnionFind:
         assert uf.find(0) == uf.find(1) != uf.find(2)
         assert uf.components == 4
 
-    @pytest.mark.parametrize("bad", [-1, "3", 2.5, True])
-    def test_bad_size(self, bad):
-        with pytest.raises((TypeError, ValueError)):
+    @pytest.mark.parametrize("bad", ["3", 2.5, True, None])
+    def test_size_wrong_type(self, bad):
+        with pytest.raises(UnionFindTypeError):
             UnionFind(bad)
+
+    def test_size_negative(self):
+        with pytest.raises(UnionFindValueError):
+            UnionFind(-1)
 
     @pytest.mark.parametrize("bad", [3, -1])
     def test_bad_index(self, bad):
-        with pytest.raises(IndexError):
+        with pytest.raises(UnionFindIndexError):
             UnionFind(3).find(bad)
 
     def test_empty(self):
@@ -293,7 +342,7 @@ def test_constrained_matches_bruteforce_filter(seed):
     rng = random.Random(seed)
     banned = set(rng.sample(ids[1:-1], 5))
     sub = Graph()
-    for s in graph.stations():
+    for s in graph.iter_stations():
         if s.station_id not in banned:
             sub.add_station(s)
     for u, v, _, lines in graph.edges():
@@ -328,7 +377,7 @@ def test_mst_has_v_minus_1_edges(tube):
 
 def test_astar_equals_dijkstra_on_real_data(tube):
     rng = random.Random(0)
-    ids = [s.station_id for s in tube.stations()]
+    ids = [s.station_id for s in tube.iter_stations()]
     for _ in range(100):
         a, b = rng.sample(ids, 2)
         plain, guided = (

@@ -51,9 +51,10 @@ class Graph:
                             stop["lon"],
                         )
                     )
-                for a, b in pairwise(stops):
-                    if a["id"] != b["id"]:  # self loop
-                        self.add_edge(a["id"], b["id"], line_id)
+
+            for a, b in pairwise(stops):
+                if a["id"] != b["id"]:  # self loop
+                    self.add_edge(a["id"], b["id"], line_id)
 
     def station(self, station_id: str) -> Station:
         """Return the station with the given id"""
@@ -62,7 +63,7 @@ class Graph:
         except KeyError:
             raise StationNotFoundError(station_id) from None
 
-    def stations(self) -> Iterator[Station]:
+    def iter_stations(self) -> Iterator[Station]:
         """Return an iterator over all stations in the graph"""
         return iter(self.stations.values())
 
@@ -71,7 +72,6 @@ class Graph:
         for u, neighbours in self.adjacency.items():
             for v, conn in neighbours.items():
                 yield u, v, conn.weight, frozenset(conn.lines)
-                # using a generator here produces the edge on demand instead of a full copy of each edge
 
     def neighbours(self, station_id: str) -> set[tuple[str, str]]:
         """Outgoing pairs of a station"""
@@ -87,6 +87,7 @@ class Graph:
         except KeyError:
             raise WeightNotFoundError(from_id, to_id) from None
 
+    @property
     def num_connections(self) -> int:
         """Return the number of connections in the graph"""
         return sum(
@@ -95,11 +96,11 @@ class Graph:
             for c in neighbours.values()
         )
 
+    @property
     def num_station_pairs(self) -> int:
         """directed connections counted as distinct pairs"""
         return sum(len(neighbours) for neighbours in self.adjacency.values())
 
-    # other magic methods
     def __contains__(self, station_id: str) -> bool:
         return station_id in self.stations
 
@@ -109,8 +110,7 @@ class Graph:
     def __repr__(self) -> str:
         return f"Graph({len(self)} stations, {self.num_connections} connections)"
 
-    # search
-    PathResult = dict[str, list[str] | float]
+    PathResult = dict[str, list[str] | int]
 
     def shortest_path(
         self, source: str, dest: str, use_heuristic: bool = False
@@ -153,7 +153,7 @@ class Graph:
             settled.add(u)
             pops += 1
             if u == dest:
-                return {"route:": self.reconstruct(prev, source, dest), "h_pops": pops}
+                return {"route": self.reconstruct(prev, source, dest), "h_pops": pops}
             for v, conn in self.adjacency[u].items():
                 if v in settled or not blocked.allows(u, v, conn):
                     continue
@@ -175,7 +175,6 @@ class Graph:
         """Sum of conn weights along a route"""
         return sum(self.weight(a, b) for a, b in pairwise(route))
 
-    # constrained search methods
     def shortest_path_avoiding_stations(
         self,
         source: str,
@@ -196,7 +195,7 @@ class Graph:
     ) -> PathResult:
         """Route visiting none of the zone 1 stations"""
         zone_one_stations = frozenset(
-            s.station_id for s in self.stations.values() if s.zone == "1"
+            s.station_id for s in self.stations.values() if "1" in s.zones
         )
         return self.search(
             source,
@@ -236,7 +235,6 @@ class Graph:
             constraints=Constraints(sections=both_ways),
         )
 
-    # mst
     def minimum_spanning_tree(self) -> set[tuple[str, str, float]]:
         """Kruskals algorithm on the undirected version of the graph."""
         index = {station_id: i for i, station_id in enumerate(self.stations)}
